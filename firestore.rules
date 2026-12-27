@@ -1,0 +1,92 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    // user document: lifetime counters and the consent timestamp
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['tripsTotal', 'tripsSafe', 'consentAt'])
+        && (!('tripsTotal' in request.resource.data) || request.resource.data.tripsTotal is int)
+        && (!('tripsSafe' in request.resource.data) || request.resource.data.tripsSafe is int)
+        && (!('consentAt' in request.resource.data) || request.resource.data.consentAt is timestamp);
+    }
+
+    match /users/{uid}/contacts/{id} {
+      allow read, delete: if isOwner(uid);
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['name', 'phone', 'createdAt'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 60
+        && request.resource.data.phone is string
+        && request.resource.data.phone.size() >= 10
+        && request.resource.data.phone.size() <= 25;
+    }
+
+    match /users/{uid}/trips/{id} {
+      allow read, delete: if isOwner(uid);
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(
+             ['destination', 'arrival', 'started', 'contacts', 'code', 'status',
+              'createdAt', 'destLat', 'destLng'])
+        && request.resource.data.destination is string
+        && request.resource.data.destination.size() <= 200
+        && request.resource.data.status in ['safe', 'sos', 'missed'];
+    }
+
+    match /users/{uid}/activeTrip/{id} {
+      allow read, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(
+             ['destination', 'arrival', 'started', 'contacts', 'code', 'status',
+              'destLat', 'destLng'])
+        && request.resource.data.destination is string
+        && request.resource.data.destination.size() <= 200;
+    }
+
+    // live trips: anyone signed in who knows the code can read it
+    function okNum(d, k, lo, hi) {
+      return !(k in d) || d[k] == null || (d[k] is number && d[k] >= lo && d[k] <= hi);
+    }
+
+    function validLive(d) {
+      return d.keys().hasOnly(
+               ['ownerUid', 'name', 'destination', 'arrival', 'status',
+                'lat', 'lng', 'destLat', 'destLng', 'updatedAt', 'expireAt'])
+        && d.ownerUid is string
+        && d.name is string && d.name.size() <= 100
+        && d.destination is string && d.destination.size() <= 200
+        && d.arrival is string
+        && d.status in ['active', 'safe', 'sos', 'missed']
+        && (!('expireAt' in d) || d.expireAt is timestamp)
+        && okNum(d, 'lat', -90, 90)
+        && okNum(d, 'lng', -180, 180)
+        && okNum(d, 'destLat', -90, 90)
+        && okNum(d, 'destLng', -180, 180);
+    }
+
+    match /liveTrips/{code} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn()
+        && code.size() == 6
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.status == 'active'
+        && validLive(request.resource.data);
+      allow update: if signedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && validLive(request.resource.data);
+      allow delete: if signedIn()
+        && resource.data.ownerUid == request.auth.uid;
+    }
+  }
+}
